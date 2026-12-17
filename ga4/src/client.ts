@@ -1,4 +1,4 @@
-import { getAccessToken, NotAuthenticatedError, PACKAGE_ROOT } from "./auth.js";
+import { getAccessToken, NotAuthenticatedError, PACKAGE_ROOT, serviceAccountEmail } from "./auth.js";
 import { normalizePropertyId, propertyNumber } from "./lib/property.js";
 
 // Overridable so the analysis logic can be exercised against a stub API.
@@ -96,6 +96,14 @@ async function explain(status: number, googleMessage: string, path: string): Pro
               properties.map((p) => `  ${p.id.padEnd(12)} ${p.name}  [${p.account}]`).join("\n");
       } catch {
         /* If the follow-up call also fails, the base message still stands. */
+      }
+      // A service account sees nothing until it is granted access explicitly,
+      // which is the usual cause of a 403 right after switching to one.
+      const sa = await serviceAccountEmail();
+      if (sa) {
+        accessible +=
+          `\n\nAuthenticating as the service account ${sa}. It only sees properties it was added to ` +
+          `(GA4 Admin > Property access management, as Viewer).`;
       }
       return (
         `Access denied (403): ${googleMessage}\n\n` +

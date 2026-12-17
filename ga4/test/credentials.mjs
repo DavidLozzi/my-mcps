@@ -72,5 +72,84 @@ expect(
 const malformed = await loadFrom("credentials.json", JSON.stringify({ installed: {} }));
 expect("errors on a file with no client_id/secret", !malformed.ok);
 
+console.log("\nSERVICE ACCOUNT DISCOVERY:");
+
+const SA_KEY = JSON.stringify({
+  type: "service_account",
+  client_email: "mcp@test-project.iam.gserviceaccount.com",
+  private_key: "-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----\\n",
+});
+
+async function withDir(files, fn) {
+  const dir = await mkdtemp(join(tmpdir(), "ga4-sa-"));
+  for (const [name, contents] of Object.entries(files)) await writeFile(join(dir, name), contents);
+  process.env.GA4_CONFIG_DIR = dir;
+  const mod = await import(`../dist/auth.js?t=${Date.now()}${Math.random()}`);
+  try {
+    return await fn(mod, dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+delete process.env.GA4_SERVICE_ACCOUNT_KEY;
+delete process.env.GA4_ACCESS_TOKEN;
+delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+await withDir({ "service-account.json": SA_KEY }, async (mod) => {
+  const found = await mod.findServiceAccountKey();
+  expect("finds service-account.json", found?.key.client_email === "mcp@test-project.iam.gserviceaccount.com");
+});
+
+await withDir({ "credentials.json": FIXTURE, "test-project-1a2b3c4d5e6f.json": SA_KEY }, async (mod) => {
+  const found = await mod.findServiceAccountKey();
+  expect("finds a key under its downloaded <project>-<hash>.json name", found?.path.endsWith("test-project-1a2b3c4d5e6f.json"));
+});
+
+await withDir({ "credentials.json": FIXTURE }, async (mod) => {
+  expect("an OAuth client JSON is not mistaken for a key", (await mod.findServiceAccountKey()) === undefined);
+});
+
+await withDir({}, async (mod, dir) => {
+  const keyPath = join(dir, "elsewhere.json");
+  await writeFile(keyPath, SA_KEY);
+  process.env.GA4_SERVICE_ACCOUNT_KEY = keyPath;
+  const found = await mod.findServiceAccountKey();
+  expect("GA4_SERVICE_ACCOUNT_KEY is honored", found?.path === keyPath);
+  process.env.GA4_SERVICE_ACCOUNT_KEY = join(dir, "missing.json");
+  let error = "";
+  try {
+    await mod.findServiceAccountKey();
+  } catch (err) {
+    error = err.message;
+  }
+  expect("a bad GA4_SERVICE_ACCOUNT_KEY path is an error, not a silent fallback", error.includes("GA4_SERVICE_ACCOUNT_KEY"));
+  delete process.env.GA4_SERVICE_ACCOUNT_KEY;
+});
+
+await withDir({ "credentials.json": FIXTURE }, async (mod, dir) => {
+  const keyPath = join(dir, "..", `gac-${Date.now()}.json`);
+  await writeFile(keyPath, SA_KEY);
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = keyPath;
+  const found = await mod.findServiceAccountKey();
+  expect("falls back to GOOGLE_APPLICATION_CREDENTIALS", found?.path === keyPath);
+  delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  await rm(keyPath, { force: true });
+});
+
+// With a key present and no OAuth token cached, the server must take the
+// service-account path (this fake key fails to sign, offline) rather than
+// complain about a missing token.json.
+await withDir({ "service-account.json": SA_KEY }, async (mod) => {
+  let error = "";
+  try {
+    await mod.getAccessToken();
+  } catch (err) {
+    error = err.message;
+  }
+  expect("prefers the service account over the OAuth token", error.includes("service account mcp@test-project"));
+  expect("still offers both auth routes in the hint", error.includes("service-account key") && error.includes("npm run auth"));
+});
+
 console.log(`\n${failures === 0 ? "ALL ASSERTIONS PASSED" : `${failures} ASSERTION(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

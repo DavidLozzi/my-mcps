@@ -51,6 +51,12 @@ The Desktop app OAuth client already used for `gsc` and `ga4` works. In
 
 Alternatively set `ADSENSE_CLIENT_ID` and `ADSENSE_CLIENT_SECRET` in the environment.
 
+> **Publish the consent screen.** The AdSense Management API does not accept service accounts, so
+> unlike `ga4` and `gsc` this server can only use OAuth. While the consent screen is in *Testing*
+> mode Google revokes the refresh token after 7 days (`invalid_grant`). Publish it (*APIs &
+> Services → OAuth consent screen → Publish app*; an "unverified app" warning is fine for personal
+> use) and re-run `npm run auth` once.
+
 ### 2. Install and authorize
 
 ```bash

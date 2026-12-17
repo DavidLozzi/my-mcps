@@ -1,4 +1,4 @@
-import { OAuth2Client } from "google-auth-library";
+import { JWT, OAuth2Client } from "google-auth-library";
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,9 @@ export function credentialsPath(): string {
 export class NotAuthenticatedError extends Error {
   constructor(reason: string) {
     super(
-      `${reason}\n\nTo authenticate, run:\n  cd ${PACKAGE_ROOT} && npm run auth`,
+      `${reason}\n\nTo authenticate, either:\n` +
+        `  - drop a service-account key JSON into ${configDir()} (does not expire; see README), or\n` +
+        `  - run: cd ${PACKAGE_ROOT} && npm run auth`,
     );
     this.name = "NotAuthenticatedError";
   }
@@ -143,6 +145,98 @@ export function createOAuthClient(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Service account. Preferred when present: its key never expires, whereas a
+// refresh token issued to an OAuth app still in "Testing" dies after 7 days.
+// ---------------------------------------------------------------------------
+
+export interface ServiceAccountKey {
+  client_email: string;
+  private_key: string;
+}
+
+export function serviceAccountPath(): string {
+  return join(configDir(), "service-account.json");
+}
+
+async function readServiceAccountKey(path: string): Promise<ServiceAccountKey | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    if (
+      parsed.type === "service_account" &&
+      typeof parsed.client_email === "string" &&
+      typeof parsed.private_key === "string"
+    ) {
+      return { client_email: parsed.client_email, private_key: parsed.private_key };
+    }
+  } catch {
+    /* Missing or not JSON: not a key. */
+  }
+  return undefined;
+}
+
+/**
+ * Locate a service-account key: GSC_SERVICE_ACCOUNT_KEY wins outright; then
+ * service-account.json, or any JSON in the config dir that is a key (Cloud
+ * Console downloads it as <project>-<hash>.json, and renaming a file from a
+ * phone is a chore); then GOOGLE_APPLICATION_CREDENTIALS, which may point at an
+ * unrelated key and so only counts when nothing local exists.
+ */
+export async function findServiceAccountKey(): Promise<{ path: string; key: ServiceAccountKey } | undefined> {
+  const explicit = process.env.GSC_SERVICE_ACCOUNT_KEY;
+  if (explicit) {
+    const key = await readServiceAccountKey(explicit);
+    if (!key) {
+      throw new NotAuthenticatedError(
+        `GSC_SERVICE_ACCOUNT_KEY points at ${explicit}, which is not a readable service-account key JSON.`,
+      );
+    }
+    return { path: explicit, key };
+  }
+
+  const candidates = [serviceAccountPath()];
+  try {
+    const entries = (await readdir(configDir())).filter(
+      (name) => name.endsWith(".json") && name !== "token.json" && name !== "service-account.json",
+    );
+    candidates.push(...entries.sort().map((name) => join(configDir(), name)));
+  } catch {
+    /* No config dir yet. */
+  }
+  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    candidates.push(process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  }
+
+  for (const path of candidates) {
+    const key = await readServiceAccountKey(path);
+    if (key) return { path, key };
+  }
+  return undefined;
+}
+
+let cachedServiceAccount: { client: JWT; email: string } | null | undefined;
+
+async function getServiceAccountClient(): Promise<{ client: JWT; email: string } | null> {
+  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
+  const found = await findServiceAccountKey();
+  cachedServiceAccount = found
+    ? {
+        client: new JWT({ email: found.key.client_email, key: found.key.private_key, scopes: [SCOPE] }),
+        email: found.key.client_email,
+      }
+    : null;
+  return cachedServiceAccount;
+}
+
+/** The service account in use, if any — for error messages about granting access. */
+export async function serviceAccountEmail(): Promise<string | undefined> {
+  try {
+    return (await getServiceAccountClient())?.email;
+  } catch {
+    return undefined;
+  }
+}
+
 let cachedClient: OAuth2Client | undefined;
 
 /**
@@ -178,6 +272,21 @@ export async function getAccessToken(): Promise<string> {
   // API during testing). Bypasses the cached-token flow entirely.
   const preset = process.env.GSC_ACCESS_TOKEN;
   if (preset) return preset;
+
+  const serviceAccount = await getServiceAccountClient();
+  if (serviceAccount) {
+    try {
+      const { token } = await serviceAccount.client.getAccessToken();
+      if (!token) throw new Error("empty access token");
+      return token;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new NotAuthenticatedError(
+        `Could not mint an access token from the service account ${serviceAccount.email} (${detail}). ` +
+          `The key may have been deleted or disabled in Cloud Console; download a new one.`,
+      );
+    }
+  }
 
   const client = await getAuthenticatedClient();
   try {

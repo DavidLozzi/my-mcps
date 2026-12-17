@@ -40,7 +40,36 @@ Every tool is read-only. Nothing here writes to your Analytics configuration.
 
 ## Setup
 
-### 1. Create an OAuth client
+Two ways to authenticate. Use the **service account** if you can: it never expires. The OAuth
+flow below issues a refresh token that Google revokes after **7 days** while the OAuth consent
+screen is in *Testing* mode, which surfaces as `invalid_grant` once a week.
+
+When both are present the service account wins, so adding a key needs no other change.
+
+### Service account (recommended, works from a phone)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), pick the project that already has
+   the Google Analytics Data API and Admin API enabled, then go to *IAM & Admin → Service accounts → Create service account*.
+   Name it (e.g. `ga4-mcp`). It needs **no** project roles, so skip that step.
+2. Open the new account → *Keys → Add key → Create new key → JSON*. The key downloads.
+3. Put the JSON in `ga4/.credentials/`. Any filename works; the server recognises a key by its
+   contents (`"type": "service_account"`). Or point `GA4_SERVICE_ACCOUNT_KEY` at it.
+4. In [Google Analytics](https://analytics.google.com/), *Admin → Property access management* (per property, or
+   *Account access management* to cover every property at once), add the service account's email
+   with the **Viewer** role.
+5. Restart the MCP server and call `ga4_list_properties` to confirm it sees your properties.
+
+A service account only sees what it has been explicitly granted, so a 403 right after switching
+usually means step 4 was missed for that property; the error message names the account's email.
+The key is as sensitive as a password. `.credentials/` is gitignored; keep it there.
+
+### OAuth (browser consent)
+
+To stop the weekly expiry on this route, publish the consent screen (*APIs & Services → OAuth
+consent screen → Publish app*). An "unverified app" warning on the consent page is fine for
+personal use. Then run `npm run auth` once more.
+
+#### 1. Create an OAuth client
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create (or pick) a project.
    The one already used for `gsc` is fine.
@@ -53,7 +82,7 @@ Every tool is read-only. Nothing here writes to your Analytics configuration.
 
 Alternatively set `GA4_CLIENT_ID` and `GA4_CLIENT_SECRET` in the environment instead of the file.
 
-### 2. Install and authorize
+#### 2. Install and authorize
 
 ```bash
 cd ga4
@@ -117,6 +146,7 @@ when a bucket drops below 20% remaining.
 
 | Variable | Purpose |
 |---|---|
+| `GA4_SERVICE_ACCOUNT_KEY` | Path to a service-account key JSON (default: any key in `ga4/.credentials/`, then `GOOGLE_APPLICATION_CREDENTIALS`) |
 | `GA4_CLIENT_ID` / `GA4_CLIENT_SECRET` | OAuth client, instead of `credentials.json` |
 | `GA4_CONFIG_DIR` | Relocate the credentials directory (default `ga4/.credentials`) |
 | `GA4_ACCESS_TOKEN` | Use a token minted elsewhere; skips the cached-token flow |

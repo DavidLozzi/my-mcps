@@ -37,7 +37,36 @@ Property add/delete is deliberately not exposed.
 
 ## Setup
 
-### 1. Create an OAuth client
+Two ways to authenticate. Use the **service account** if you can: it never expires. The OAuth
+flow below issues a refresh token that Google revokes after **7 days** while the OAuth consent
+screen is in *Testing* mode, which surfaces as `invalid_grant` once a week.
+
+When both are present the service account wins, so adding a key needs no other change.
+
+### Service account (recommended, works from a phone)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), pick the project that already has
+   the Google Search Console API enabled, then go to *IAM & Admin → Service accounts → Create service account*.
+   Name it (e.g. `gsc-mcp`). It needs **no** project roles, so skip that step.
+2. Open the new account → *Keys → Add key → Create new key → JSON*. The key downloads.
+3. Put the JSON in `gsc/.credentials/`. Any filename works; the server recognises a key by its
+   contents (`"type": "service_account"`). Or point `GSC_SERVICE_ACCOUNT_KEY` at it.
+4. In [Search Console](https://search.google.com/search-console), for each property open *Settings →
+   Users and permissions → Add user*, enter the service account's email, and pick **Full** (needed
+   for `gsc_submit_sitemap` / `gsc_delete_sitemap`; Restricted is enough for read-only use).
+5. Restart the MCP server and call `gsc_list_sites` to confirm it sees your properties.
+
+A service account only sees what it has been explicitly granted, so a 403 right after switching
+usually means step 4 was missed for that property; the error message names the account's email.
+The key is as sensitive as a password. `.credentials/` is gitignored; keep it there.
+
+### OAuth (browser consent)
+
+To stop the weekly expiry on this route, publish the consent screen (*APIs & Services → OAuth
+consent screen → Publish app*). An "unverified app" warning on the consent page is fine for
+personal use. Then run `npm run auth` once more.
+
+#### 1. Create an OAuth client
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create (or pick) a project.
 2. Enable the **Google Search Console API** for it.
@@ -49,7 +78,7 @@ Property add/delete is deliberately not exposed.
 
 Alternatively set `GSC_CLIENT_ID` and `GSC_CLIENT_SECRET` in the environment instead of the file.
 
-### 2. Install and authorize
+#### 2. Install and authorize
 
 ```bash
 cd gsc
@@ -94,6 +123,7 @@ is about 2000/day per property.
 
 | Variable | Purpose |
 |---|---|
+| `GSC_SERVICE_ACCOUNT_KEY` | Path to a service-account key JSON (default: any key in `gsc/.credentials/`, then `GOOGLE_APPLICATION_CREDENTIALS`) |
 | `GSC_CLIENT_ID` / `GSC_CLIENT_SECRET` | OAuth client, instead of `credentials.json` |
 | `GSC_CONFIG_DIR` | Relocate the credentials directory (default `gsc/.credentials`) |
 | `GSC_ACCESS_TOKEN` | Use a token minted elsewhere; skips the cached-token flow |

@@ -1,4 +1,4 @@
-import { getAccessToken, NotAuthenticatedError, PACKAGE_ROOT } from "./auth.js";
+import { getAccessToken, NotAuthenticatedError, PACKAGE_ROOT, serviceAccountEmail } from "./auth.js";
 import { encodeSiteUrl, normalizeSiteUrl } from "./lib/site-url.js";
 
 // Overridable so the analysis logic can be exercised against a stub API.
@@ -77,6 +77,14 @@ async function explain(status: number, googleMessage: string): Promise<string> {
               sites.map((s) => `  ${s.siteUrl}`).join("\n");
       } catch {
         /* If the follow-up call also fails, the base message still stands. */
+      }
+      // A service account sees nothing until it is granted access explicitly,
+      // which is the usual cause of a 403 right after switching to one.
+      const sa = await serviceAccountEmail();
+      if (sa) {
+        accessible +=
+          `\n\nAuthenticating as the service account ${sa}. It only sees properties it was added to ` +
+          `(Search Console > Settings > Users and permissions, as Full or Restricted (Full to submit sitemaps)).`;
       }
       return (
         `Access denied (403): ${googleMessage}\n\n` +
